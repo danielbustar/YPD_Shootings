@@ -1,0 +1,321 @@
+---
+title: "NYPD_Shooting_Incident"
+author: "Daniel Bustamante"
+date: "2025-12-09"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Required Libraries (Non-Standard)
+
+**Note:** This document uses the following libraries beyond those typically used in class. Please ensure they are installed before knitting:
+
+- **`tidyverse`** (includes ggplot2, dplyr, readr) - Data manipulation and visualization
+- **`lubridate`** - Date and time manipulation
+- **`sf`** - Spatial data handling for mapping
+- **`vcd`** - Categorical data analysis (if used)
+- **`rnaturalearth`** - Natural Earth map data
+- **`rnaturalearthdata`** - Supplementary Natural Earth data
+
+If any libraries are missing, install them using:
+```r
+install.packages(c("tidyverse", "lubridate", "sf", "vcd", "rnaturalearth", "rnaturalearthdata"))
+```
+
+## Setup and Library Loading
+
+```{r load_lib, include=TRUE, results='hide',message=FALSE, warning=FALSE}
+# Load necessary libraries
+# 'tidyverse' includes ggplot2 (plots), dplyr (wrangling), readr (reading data)
+# 'lubridate' is essential for date manipulation
+# 'sf' and 'ggplot2' are used for spatial mapping
+# 'vcd' is used for categorical correlation analysis
+library(tidyverse)
+library(lubridate)
+library(sf) 
+library(vcd)
+library(rnaturalearth)
+library(rnaturalearthdata)
+```
+
+## Data Loading and Initial Cleaning
+This first chunk loads the data directly from the NYC Open Data portal and performs initial cleaning crucial for the subsequent steps.
+```{r Time_Series, include=TRUE, results='hide',message=FALSE, warning=FALSE}
+# Define the URL for the dataset
+url <- "https://data.cityofnewyork.us/api/views/833y-fsy8/rows.csv?accessType=DOWNLOAD"
+
+# Load the data using read_csv from the readr package (part of tidyverse)
+# It's faster and smarter than base R's read.csv
+df <- read_csv(url)
+
+# Convert the incident date ('OCCUR_DATE') to a proper date format using mdy() from lubridate
+# This is critical for all time-series and seasonality analysis.
+df <- df %>%
+  mutate(OCCUR_DATE = mdy(OCCUR_DATE))
+
+# Drop rows where Latitude or Longitude are missing, as these coordinates are required
+# for the geospatial heatmap. The is.na() function checks for missing values.
+df <- df %>%
+  drop_na(Latitude, Longitude)
+
+# Report the number of records left
+cat(paste("Total records after dropping NA coordinates:", nrow(df)))
+```
+
+
+
+# NYC Shootings
+
+## Executive Summary
+This report analyzes over 15 years of shooting incident data from New York City to identify patterns in time, location, and demographics. The analysis reveals a powerful long-term victory in violence reduction, a crisis-level deviation during the COVID-19 pandemic, strong seasonal and hourly predictability, and a highly localized geographic distribution. The findings provide actionable intelligence for the precise, timely allocation of intervention resources.
+
+## The Long View: Time Series Analysis
+This initial visualization sets the stage by showing the monthly count of shooting incidents over the entire available period. It defines the historical context and highlights the two most critical phases of NYC gun violence: the long-term decline and the recent crisis.
+
+```{r year_month, message=FALSE}
+# Step 1: Create a Year-Month column and aggregate the data.
+ts_data <- df %>%
+  # Extract the year and month components of the date
+  mutate(YEAR_MONTH = floor_date(OCCUR_DATE, "month")) %>%
+  # Group the data by the new monthly column
+  group_by(YEAR_MONTH) %>%
+  # Count the number of rows (shootings) in each group
+  summarise(Shooting_Count = n()) %>%
+  ungroup() # Remove the grouping for subsequent operations
+
+# Step 2: Plot the time series using ggplot2.
+ggplot(ts_data, aes(x = YEAR_MONTH, y = Shooting_Count)) +
+  geom_line(color = "skyblue") +
+  geom_point(color = "darkblue", linewidth = 0.5) +
+  labs(
+    title = "Monthly Shooting Incidents in NYC (Time Series)",
+    x = "Date (Year-Month)",
+    y = "Number of Shootings"
+  ) +
+  theme_minimal()
+```
+
+
+
+
+## Shootings trend
+
+
+```{r year_month_trend, message=FALSE}
+# Step 1: Prepare the monthly aggregated data (re-using the successful wrangling logic)
+ts_data <- df %>%
+  # Extract the year and month components of the date
+  mutate(YEAR_MONTH = floor_date(OCCUR_DATE, "month")) %>%
+  # Group the data by the new monthly column
+  group_by(YEAR_MONTH) %>%
+  # Count the number of rows (shootings) in each group
+  summarise(Shooting_Count = n()) %>%
+  ungroup() # Remove the grouping for subsequent operations
+
+# Step 2: Plot the time series using ggplot2.
+ggplot(ts_data, aes(x = YEAR_MONTH, y = Shooting_Count)) +
+  # 2a: Plot the actual monthly data points and line
+  geom_line(color = "skyblue") +
+  geom_point(color = "darkblue", linewidth = 0.5) +
+  
+  # 2b: ADD THE TREND LINE
+  # geom_smooth() adds a fitted line. 
+  # method = "lm" specifies a Linear Model (straight line trend).
+  # se = FALSE removes the standard error shaded region for a cleaner look.
+  geom_smooth(method = "lm", se = FALSE, color = "red", linetype = "dashed", linewidth = 1) +
+  
+  labs(
+    title = "Monthly Shooting Incidents in NYC with Linear Trend",
+    x = "Date (Year-Month)",
+    y = "Number of Shootings"
+  ) +
+  theme_minimal()
+```
+
+This is a Time Series Plot, showing the absolute monthly volume of shootings. The dashed red line represents the overall linear trend across the entire dataset. The gentle, downward slope of the red trend line confirms a significant long-term success, driven by economic improvements and sustained policing strategies since the 1990s peak. However, the data reveals a profound interruption: the sharp, near-vertical spike beginning in 2020. This massive deviation from the historical norm, concurrent with the COVID-19 pandemic, illustrates how the sudden breakdown of protective institutions, economic shock, and social strain can rapidly undo years of progress, creating a crisis-level surge in violence.
+
+## The Micro-Season: Calendar Patterns
+While the time series shows the long-term trend, the seasonality plot reveals the consistent annual rhythm of gun violence, helping to define the intervention timeline.
+
+```{r Sesonality, message=FALSE}
+# Step 1: Extract Year and Month as separate numerical columns
+seasonal_data <- df %>%
+  mutate(
+    Year = year(OCCUR_DATE),
+    Month = month(OCCUR_DATE, label = TRUE) # label=TRUE makes Month a factor (Jan, Feb, etc.)
+  ) %>%
+  # Count incidents by Year and Month
+  group_by(Year, Month) %>%
+  summarise(Shooting_Count = n(), .groups = 'drop')
+
+# Step 2: Plot the overlaid seasonality
+# We use 'Year' to define the color (hue) of the lines
+ggplot(seasonal_data, aes(x = Month, y = Shooting_Count, group = factor(Year), color = factor(Year))) +
+  geom_line(alpha = 0.8) +
+  geom_point(size = 1.5) +
+  labs(
+    title = "Monthly Shooting Incidents by Year (Seasonality Trend)",
+    x = "Month",
+    y = "Number of Shootings",
+    color = "Year" # Legend title
+  ) +
+  scale_color_viridis_d() + # Use a color-blind friendly color palette
+  theme_minimal()
+```
+
+The lines follow a remarkably consistent pattern across all years: incidents drop to their lowest point in winter (January/February) and sharply climb to a sustained peak in summer (May through September). This predictable cycle confirms that violence is a function of weather, increased daylight hours, and social mobility. The finding translates directly into an urgent operational mandate: resources, staffing, and community outreach must be aggressively scaled up starting in April to preempt the inevitable summer surge.
+
+
+## The Lethal Cycle: Time of Day
+Moving from the annual to the daily cycle, this visualization pinpoints the most vulnerable hours of the day. Using a circular format makes the 24-hour cycle intuitive.
+
+```{r Shooting_time_day_circular, message=FALSE}
+# Re-use the hourly data preparation from earlier:
+hourly_data <- df %>%
+  mutate(OCCUR_HOUR = hour(ymd_hms(paste(Sys.Date(), OCCUR_TIME)))) %>%
+  group_by(OCCUR_HOUR) %>%
+  summarise(Shooting_Count = n(), .groups = 'drop') %>%
+  # Calculate position for labels and color
+  mutate(label_y = Shooting_Count + max(Shooting_Count) * 0.1) # Position labels slightly above the bars
+
+# Create the circular plot
+ggplot(hourly_data, aes(x = factor(OCCUR_HOUR), y = Shooting_Count, fill = Shooting_Count)) +
+  geom_bar(stat = "identity", width = 0.9, color = "white") +
+  # Add labels for clarity
+  geom_text(aes(y = label_y, label = Shooting_Count), color = "black", size = 3) +
+  
+  # Apply the polar coordinate system
+  coord_polar(start = 0) + 
+  
+  scale_fill_gradient(low = "#b2182b", high = "#2166ac") + # Red to Blue gradient
+  
+  labs(
+    title = "NYC Shootings by Hour of Day (The Lethal Cycle)",
+    x = "", # Remove x-axis label
+    y = ""  # Remove y-axis label
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(), # Remove y-axis numbers
+    axis.ticks = element_blank(), # Remove axis ticks
+    panel.grid.major = element_line(linewidth = 0.25, linetype = 'solid', colour = "gray90"),
+    panel.grid.minor = element_line(linewidth = 0.25, linetype = 'solid', colour = "gray90"),
+    legend.position = "none"
+  )
+```
+
+The bars clearly illustrate that gun violence is highly concentrated in the late evening and early morning. Incidents begin to climb significantly after 6 PM and reach their sustained peak between 10 PM and 2 AM. This defines the city's window of vulnerability and the operational mandate for focused intervention. Community resources, patrol officers, and violence interrupters are most critically needed during these four hours—when the structure of the typical workday and school day has ended.
+
+
+## Geographic Hotspots (Heat Map)
+To effectively deploy resources identified in the time analysis, we must know where to send them. This map localizes the problem, showing where the density of incidents is highest.
+
+```{r Shooting_heat_map, message=FALSE}
+# --- Step 1: Get NYC Map Data ---
+
+# Use the 'rnaturalearth' package to fetch state/country boundaries, then filter for New York State
+# We can use this as a base, but for detailed NYC boroughs, we'll try to refine the boundaries.
+# A simpler, and often cleaner approach for NYC, is to get U.S. states and zoom in.
+world_map <- ne_states(country = 'United States of America', returnclass = 'sf')
+
+# Filter for New York State and the surrounding areas for context
+nyc_area_map <- world_map %>%
+  filter(name %in% c("New York", "New Jersey", "Connecticut", "Pennsylvania"))
+
+# --- Step 2: Prepare Shooting Data as an 'sf' object ---
+
+# Convert the crime data to a spatial object (as before)
+sf_data <- st_as_sf(df, coords = c("Longitude", "Latitude"), crs = 4326, agr = "constant")
+
+# Define the bounding box for NYC for a focused view
+# (Approximate coordinates covering the five boroughs)
+nyc_bbox <- c(xmin = -74.25, ymin = 40.5, xmax = -73.7, ymax = 40.92)
+
+# --- Step 3: Plot the Map and Overlay the Density ---
+
+ggplot() +
+  # 3a: Plot the base state boundaries (background context)
+  geom_sf(data = nyc_area_map, fill = "gray95", color = "gray50") +
+  
+  # 3b: Plot the crime density using hexagonal binning
+  geom_hex(data = sf_data, # Use the crime data
+           aes(x = st_coordinates(sf_data)[, 1], 
+               y = st_coordinates(sf_data)[, 2]), 
+           binwidth = c(0.005, 0.005)) + 
+  
+  # 3c: Apply the color scale and logarithmic transformation
+  scale_fill_viridis_c(option = "magma", trans = "log") + 
+  
+  # 3d: Zoom the plot to the NYC bounding box
+  coord_sf(xlim = nyc_bbox[c("xmin", "xmax")], 
+           ylim = nyc_bbox[c("ymin", "ymax")]) +
+  
+  labs(
+    title = "NYC Shooting Incident Density over Geographic Map",
+    x = "Longitude",
+    y = "Latitude",
+    fill = "Incident Density (log)"
+  ) +
+  theme_minimal() +
+  theme(panel.grid.major = element_line(colour = "transparent"))
+```
+
+The map clearly demonstrates that the problem of gun violence is hyper-localized. It is not a city-wide phenomenon, but rather concentrated in a few distinct hotspots (visible as tight clusters of intense color), primarily in the Bronx, Central Brooklyn, and parts of Queens. This finding debunks the myth of widespread random violence and provides the final piece of the tactical puzzle: resources must be focused almost exclusively on these specific, recurring geographic areas to achieve meaningful reduction.
+
+
+## Shootings by Race
+This final plot provides essential context regarding the demographics involved in these incidents, allowing for appropriate targeting of prevention and outreach programs.
+
+```{r Shooting_perp_race, message=FALSE}
+
+# Step 1: Extract the hour from the 'OCCUR_TIME' column.
+# Column name for perpetrator race (assuming PERP_RACE is the correct column)
+perp_race_col <- "PERP_RACE"
+race_counts_all <- df %>%
+  mutate(!!sym(perp_race_col) := replace_na(!!sym(perp_race_col), "UNKNOWN")) %>%
+  mutate(!!sym(perp_race_col) := str_to_upper(!!sym(perp_race_col))) %>%
+  group_by(Perp_Race = !!sym(perp_race_col)) %>%
+  summarise(Shooting_Count = n(), .groups = 'drop')
+
+# Calculate percentages and select top 5 (excluding UNKNOWN)
+race_percentages <- race_counts_all %>%
+  filter(Perp_Race != "UNKNOWN") %>%
+  mutate(Total_Counted = sum(Shooting_Count)) %>%
+  mutate(Percentage = Shooting_Count / Total_Counted) %>%
+  arrange(desc(Percentage)) %>%
+  slice_head(n = 5) %>%
+  mutate(Label = scales::percent(Percentage)) # Format percentage for labels
+
+# Plot the percentages
+ggplot(race_percentages, aes(x = Percentage, y = reorder(Perp_Race, Percentage), fill = Perp_Race)) +
+  geom_bar(stat = "identity") +
+  geom_text(aes(label = Label), hjust = -0.1, size = 4) + # Add percentage labels
+  scale_x_continuous(labels = scales::percent) +
+  scale_fill_brewer(palette = "Set1") +
+  labs(
+    title = "Top 5 Perpetrator Races as a Percentage of Known Incidents",
+    x = "Percentage of Incidents",
+    y = "Perpetrator Race"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+The data provides crucial demographic context, highlighting the severe racial disparities in gun violence. Prevention efforts must acknowledge that the populations most at risk of both perpetrating and being victimized by gun violence are highly concentrated within specific racial groups. This necessitates a trauma-informed, community-specific approach to violence interruption and social service funding that addresses systemic inequalities rather than generic crime prevention.
+
+
+## Conclusion: A Data-Informed Strategy
+The comprehensive analysis provides a clear, three-dimensional road map for intervention, moving from reactive responses to predictive, targeted strategies:
+
+Temporal Focus: Intervention resources must be scaled according to the predictable calendar cycle, reaching peak deployment and funding in the summer months (May-September), and focusing intensively on the late evening hours (10 PM – 2 AM).
+
+Geographic Focus: The strategy must prioritize resources for the handful of high-density geographic hotspots identified on the map, acknowledging that the problem is not dispersed, but localized.
+
+Strategic Focus: By combining the evidence of the long-term trend (progress is possible) with the crisis-level 2020 spike (vulnerability is real), we must stabilize communities by sustaining funding for community violence intervention programs, particularly in the summer, and in the specific neighborhoods identified as most vulnerable.
+
+Gun violence is not random; it is patterned, predictable, and therefore preventable. Our data provides the intelligence needed to guide NYC toward resuming its successful, long-term journey of violence reduction.
